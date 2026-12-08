@@ -21,7 +21,7 @@ import {
   ReviewLanguage,
   ReviewPlatform,
 } from "./claude";
-import { getDesignSystemReference } from "./designSystemReference";
+import { getDesignSystemReference, warmDesignSystemReference } from "./designSystemReference";
 import { logReview, listReviews } from "./db";
 import { getGuidelines, fetchDriveFileText } from "./guidelines";
 import { appendFeedbackRow, appendCommentReactionRow, getRecentDownvotedComments, listCommentFeedback } from "./sheets";
@@ -424,7 +424,10 @@ app.post("/plugin-review", async (req: Request, res: Response) => {
           `[plugin-review] fetching design-system reference, guidelines, project brief, and past feedback...`
         );
         const [designSystemReferenceText, guidelines, projectBrief, disfavoredExamples] = await Promise.all([
-          getDesignSystemReference(reviewPlatform),
+          getDesignSystemReference(
+            reviewPlatform,
+            nodes.flatMap((n: any) => (n.isComponentInstance && n.mainComponentName ? [n.mainComponentName] : []))
+          ),
           getGuidelines(),
           resolveProjectBrief(providedProjectBrief, fileKey, pageNodeId),
           getRecentDownvotedComments(),
@@ -874,4 +877,5 @@ app.post("/apply-guideline-updates", async (req: Request, res: Response) => {
 
 app.listen(PORT, () => {
   console.log(`Figma review server listening on http://localhost:${PORT}`);
+  warmDesignSystemReference();
 });
