@@ -1,4 +1,5 @@
 import fetch from "node-fetch";
+import { google, drive_v3 } from "googleapis";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -23,14 +24,51 @@ function isNativeDocsLink(raw: string): boolean {
 }
 
 /**
- * Fetches the plain-text content of a link-shared Google Doc or Drive file
- * -- accepts either the full share URL or a bare id. Shared by the
- * guidelines file fetch below and the meeting-minutes extraction feature,
- * which points this at whatever doc link the user submits.
+ * Reads a doc as the app's Google service account (GOOGLE_SERVICE_ACCOUNT_KEY)
+ * rather than anonymously, so it works for docs that are only shared with
+ * people/accounts instead of "Anyone with the link". The doc has to be shared
+ * with the service account's email (Viewer is enough), and the Drive API has
+ * to be enabled in its Google Cloud project.
  */
-export async function fetchDriveFileText(link: string): Promise<string> {
-  const id = parseDriveDocId(link);
-  const url = isNativeDocsLink(link)
+let driveClient: drive_v3.Drive | undefined;
+
+function getServiceAccountCredentials(): Record<string, unknown> | undefined {
+  const raw = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
+  if (!raw) return undefined;
+  return JSON.parse(Buffer.from(raw, "base64").toString("utf-8"));
+}
+
+function getDriveClient(): drive_v3.Drive | undefined {
+  if (driveClient) return driveClient;
+  const credentials = getServiceAccountCredentials();
+  if (!credentials) return undefined;
+  const auth = new google.auth.GoogleAuth({
+    credentials,
+    scopes: ["https://www.googleapis.com/auth/drive.readonly"],
+  });
+  driveClient = google.drive({ version: "v3", auth });
+  return driveClient;
+}
+
+function serviceAccountEmail(): string | undefined {
+  try {
+    const email = getServiceAccountCredentials()?.client_email;
+    return typeof email === "string" ? email : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function fetchViaServiceAccount(drive: drive_v3.Drive, id: string, native: boolean): Promise<string> {
+  const options = { responseType: "text" as const, timeout: REQUEST_TIMEOUT_MS };
+  const res = native
+    ? await drive.files.export({ fileId: id, mimeType: "text/plain" }, options)
+    : await drive.files.get({ fileId: id, alt: "media", supportsAllDrives: true }, options);
+  return String(res.data);
+}
+
+async function fetchAnonymously(id: string, native: boolean): Promise<string> {
+  const url = native
     ? `https://docs.google.com/document/d/${id}/export?format=txt`
     : `https://drive.google.com/uc?export=download&id=${id}`;
 
@@ -44,10 +82,7 @@ export async function fetchDriveFileText(link: string): Promise<string> {
   }
 
   const contentType = res.headers.get("content-type") ?? "";
-  // Google Docs' plain-text export uses CRLF line endings -- normalize to
-  // plain \n so line-based parsing (and anything written back later) stays
-  // consistent regardless of source.
-  const content = (await res.text()).replace(/\r\n/g, "\n").trim();
+  const content = await res.text();
 
   // A small text file/export should come back directly. If we instead get
   // an HTML page, it's either a sharing-permission issue (redirected to a
@@ -63,6 +98,50 @@ export async function fetchDriveFileText(link: string): Promise<string> {
   }
 
   return content;
+}
+
+/**
+ * Fetches the plain-text content of a Google Doc or Drive file -- accepts
+ * either the full share URL or a bare id. Tries the service account first
+ * when one is configured (works for docs kept private to the team), then
+ * falls back to an anonymous fetch (works for "Anyone with the link" docs).
+ * Shared by the guidelines file fetch below, the design-system reference
+ * docs, and the meeting-minutes extraction feature, which points this at
+ * whatever doc link the user submits.
+ */
+export async function fetchDriveFileText(link: string): Promise<string> {
+  const id = parseDriveDocId(link);
+  const native = isNativeDocsLink(link);
+
+  let serviceAccountError: unknown;
+  try {
+    const drive = getDriveClient();
+    if (drive) return normalizeText(await fetchViaServiceAccount(drive, id, native));
+  } catch (err) {
+    serviceAccountError = err;
+  }
+
+  try {
+    return normalizeText(await fetchAnonymously(id, native));
+  } catch (err) {
+    if (!serviceAccountError) throw err;
+    const reason = serviceAccountError instanceof Error ? serviceAccountError.message : String(serviceAccountError);
+    const email = serviceAccountEmail();
+    throw new Error(
+      `${err instanceof Error ? err.message : String(err)} Reading it as the app's Google service account ` +
+        `also failed (${reason})` +
+        (email ? ` -- share the doc with ${email} (Viewer is enough).` : ".")
+    );
+  }
+}
+
+/**
+ * Google Docs' plain-text export uses CRLF line endings (and Drive exports
+ * can start with a BOM) -- normalize so line-based parsing, and anything
+ * written back later, stays consistent regardless of source.
+ */
+function normalizeText(raw: string): string {
+  return raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").trim();
 }
 
 /**

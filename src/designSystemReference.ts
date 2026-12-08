@@ -59,5 +59,16 @@ export async function getDesignSystemReference(platform: ReviewPlatform): Promis
     }
   });
 
-  return sections.length > 0 ? sections.join("\n\n---\n\n") : undefined;
+  if (sections.length === 0) {
+    // Every configured doc failed -- almost certainly one shared cause (sharing
+    // changed, credentials missing) rather than 24 coincidences. Silently
+    // reviewing with no design-system reference at all would produce
+    // confidently wrong comments, so surface it instead.
+    const firstFailure = fetched.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
+    throw new Error(
+      `Couldn't read any of the ${sources.length} design-system docs listed in design-system-${platform}.md` +
+        (firstFailure ? `: ${firstFailure.reason instanceof Error ? firstFailure.reason.message : firstFailure.reason}` : ".")
+    );
+  }
+  return sections.join("\n\n---\n\n");
 }
