@@ -198,22 +198,6 @@ app.get("/comment-feedback", async (_req: Request, res: Response) => {
   }
 });
 
-/**
- * Read-only view of what the backend currently sees as the team's
- * guidelines -- useful for confirming an edit to the Google Doc actually
- * took effect. Editing happens directly in the doc itself, not via this
- * app -- see src/guidelines.ts.
- */
-app.get("/guidelines", async (_req: Request, res: Response) => {
-  try {
-    const content = await getGuidelines();
-    return res.json({ content: content ?? "" });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return res.status(500).json({ error: message });
-  }
-});
-
 app.post("/review", async (req: Request, res: Response) => {
   const { figmaLink, fileKey: rawFileKey, nodeId: rawNodeId } = req.body ?? {};
 
@@ -252,9 +236,6 @@ app.post("/review", async (req: Request, res: Response) => {
     //    the web one.
     const designSystemReferenceText = await getDesignSystemReference("web");
 
-    // 3. Load the team's current design system guidelines, if any are set
-    const guidelines = await getGuidelines();
-
     // 4. Look for a "Project Brief" page in the same file being reviewed
     console.log(`[review] looking for a "Project Brief" page...`);
     const projectBrief = await fetchProjectBrief(fileKey);
@@ -269,7 +250,6 @@ app.post("/review", async (req: Request, res: Response) => {
     const annotations = await getDesignAnnotations({
       frame,
       designSystemReferenceText,
-      guidelines,
       projectBrief,
     });
     console.log(`[review] got ${annotations.length} annotation(s) from Claude (${elapsed()})`);
@@ -421,14 +401,13 @@ app.post("/plugin-review", async (req: Request, res: Response) => {
         //    them concurrently instead of one after another, since none
         //    needs another's result.
         console.log(
-          `[plugin-review] fetching design-system reference, guidelines, project brief, and past feedback...`
+          `[plugin-review] fetching design-system reference, project brief, and past feedback...`
         );
-        const [designSystemReferenceText, guidelines, projectBrief, disfavoredExamples] = await Promise.all([
+        const [designSystemReferenceText, projectBrief, disfavoredExamples] = await Promise.all([
           getDesignSystemReference(
             reviewPlatform,
             nodes.flatMap((n: any) => (n.isComponentInstance && n.mainComponentName ? [n.mainComponentName] : []))
           ),
-          getGuidelines(),
           resolveProjectBrief(providedProjectBrief, fileKey, pageNodeId),
           getRecentDownvotedComments(),
         ]);
@@ -444,7 +423,6 @@ app.post("/plugin-review", async (req: Request, res: Response) => {
           frame: { base64: frameImage, mediaType: "image/png" },
           nodes: nodes as NodeInfo[],
           designSystemReferenceText,
-          guidelines,
           projectBrief,
           existingAnnotations: Array.isArray(existingAnnotations) ? existingAnnotations : undefined,
           language: reviewLanguage,
