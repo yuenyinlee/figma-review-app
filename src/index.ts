@@ -164,6 +164,23 @@ async function verifyFileMatchesLocalNode(
   return null;
 }
 
+/**
+ * The plugin reads the page's Project Brief straight from the open file and
+ * sends it along (a string, "" when there isn't one) -- no Figma API read
+ * needed here. Older plugin versions don't send the field at all, so fall
+ * back to looking it up through the REST API for them.
+ */
+async function resolveProjectBrief(
+  provided: unknown,
+  fileKey: string,
+  pageNodeId: unknown
+): Promise<string | undefined> {
+  if (typeof provided === "string") return provided.trim() || undefined;
+  return typeof pageNodeId === "string" && pageNodeId.length > 0
+    ? fetchProjectBriefOnPage(fileKey, pageNodeId)
+    : fetchProjectBrief(fileKey);
+}
+
 app.get("/", (_req: Request, res: Response) => {
   res.json({ status: "ok" });
 });
@@ -357,6 +374,8 @@ app.post("/plugin-review", async (req: Request, res: Response) => {
     nodeId,
     frameWidth,
     frameHeight,
+    fileKeyVerified,
+    projectBrief: providedProjectBrief,
     frameImage,
     nodes,
     existingAnnotations,
@@ -383,7 +402,9 @@ app.post("/plugin-review", async (req: Request, res: Response) => {
     });
   }
 
-  if (typeof frameWidth === "number" && typeof frameHeight === "number") {
+  // The plugin remembers once a link has been confirmed (it's stored in the
+  // Figma file, so it can't go stale), and then skips this Figma API read.
+  if (fileKeyVerified !== true && typeof frameWidth === "number" && typeof frameHeight === "number") {
     const mismatch = await verifyFileMatchesLocalNode(fileKey, nodeId, frameWidth, frameHeight);
     if (mismatch) {
       return res.status(400).json({ error: mismatch });
@@ -405,9 +426,7 @@ app.post("/plugin-review", async (req: Request, res: Response) => {
         const [designSystemReferenceText, guidelines, projectBrief, disfavoredExamples] = await Promise.all([
           getDesignSystemReference(reviewPlatform),
           getGuidelines(),
-          typeof pageNodeId === "string" && pageNodeId.length > 0
-            ? fetchProjectBriefOnPage(fileKey, pageNodeId)
-            : fetchProjectBrief(fileKey),
+          resolveProjectBrief(providedProjectBrief, fileKey, pageNodeId),
           getRecentDownvotedComments(),
         ]);
         console.log(
@@ -586,7 +605,17 @@ app.post("/app-feedback", async (req: Request, res: Response) => {
  * Deliberately doesn't touch design-system references/guidelines.
  */
 app.post("/flow-review", async (req: Request, res: Response) => {
-  const { fileKey, sectionNodeId, frames, connections, pageNodeId, frameAnnotations, language } = req.body ?? {};
+  const {
+    fileKey,
+    fileKeyVerified,
+    projectBrief: providedProjectBrief,
+    sectionNodeId,
+    frames,
+    connections,
+    pageNodeId,
+    frameAnnotations,
+    language,
+  } = req.body ?? {};
   const reviewLanguage = parseLanguage(language);
 
   if (typeof fileKey !== "string" || typeof sectionNodeId !== "string") {
@@ -601,7 +630,12 @@ app.post("/flow-review", async (req: Request, res: Response) => {
   }
 
   const [firstFrame] = frames;
-  if (typeof firstFrame?.nodeId === "string" && typeof firstFrame?.width === "number" && typeof firstFrame?.height === "number") {
+  if (
+    fileKeyVerified !== true &&
+    typeof firstFrame?.nodeId === "string" &&
+    typeof firstFrame?.width === "number" &&
+    typeof firstFrame?.height === "number"
+  ) {
     const mismatch = await verifyFileMatchesLocalNode(fileKey, firstFrame.nodeId, firstFrame.width, firstFrame.height);
     if (mismatch) {
       return res.status(400).json({ error: mismatch });
@@ -619,9 +653,7 @@ app.post("/flow-review", async (req: Request, res: Response) => {
         //    different page.
         console.log(`[flow-review] fetching project brief and past feedback...`);
         const [projectBrief, disfavoredExamples] = await Promise.all([
-          typeof pageNodeId === "string" && pageNodeId.length > 0
-            ? fetchProjectBriefOnPage(fileKey, pageNodeId)
-            : fetchProjectBrief(fileKey),
+          resolveProjectBrief(providedProjectBrief, fileKey, pageNodeId),
           getRecentDownvotedComments(),
         ]);
         console.log(

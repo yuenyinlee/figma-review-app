@@ -159,16 +159,57 @@ async function getStoredAccessCode(): Promise<string | undefined> {
 // figma.fileKey is a private-plugin-only API -- it's always undefined once
 // this plugin is installed from Community (Public plugins can't access it,
 // regardless of the enablePrivatePluginApi manifest flag, which only takes
-// effect in local development or for an org-private plugin). So instead the
-// user pastes the file's own Figma link once, and we pull the file key back
-// out of it ourselves. Stored globally (like the access code), prefilled
-// next time as a convenience, but meant to be updated whenever reviewing a
-// different file.
-const FILE_LINK_STORAGE_KEY = "fileLink";
+// effect in local development or for an org-private plugin). So the file's
+// own Figma link has to be pasted once -- but it's stored inside the Figma
+// file itself (shared plugin data on the document), not per person: the first
+// person to paste it sets it up for everyone who opens that file, and
+// switching files never leaves a stale link behind. Writing needs edit
+// access, so a view-only user's paste is only remembered for the session.
+const FILE_NAMESPACE = "designreview";
+const FILE_LINK_KEY = "fileLink";
+const FILE_LINK_VERIFIED_KEY = "fileLinkVerified";
 
-async function getStoredFileLink(): Promise<string | undefined> {
-  const link = await figma.clientStorage.getAsync(FILE_LINK_STORAGE_KEY);
-  return typeof link === "string" && link.length > 0 ? link : undefined;
+let sessionFileLink: string | undefined;
+let sessionVerifiedFileKey: string | undefined;
+
+function getStoredFileLink(): { link?: string; savedInFile: boolean } {
+  const inFile = figma.root.getSharedPluginData(FILE_NAMESPACE, FILE_LINK_KEY);
+  if (inFile) return { link: inFile, savedInFile: true };
+  return { link: sessionFileLink, savedInFile: false };
+}
+
+/** Returns whether the link could be saved into the file (vs. session-only). */
+function saveFileLink(link: string): boolean {
+  sessionFileLink = link || undefined;
+  sessionVerifiedFileKey = undefined;
+  try {
+    figma.root.setSharedPluginData(FILE_NAMESPACE, FILE_LINK_KEY, link);
+    // Empty string clears it -- a changed link has to be checked again.
+    figma.root.setSharedPluginData(FILE_NAMESPACE, FILE_LINK_VERIFIED_KEY, "");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether this exact file key has already been confirmed against Figma
+ * (the backend checks that the reviewed frame really exists in that file).
+ * That check costs a Figma API read, so it's only needed the first time a
+ * link is used -- afterwards the link lives in the file and can't go stale.
+ */
+function isFileKeyVerified(fileKey: string): boolean {
+  if (sessionVerifiedFileKey === fileKey) return true;
+  return figma.root.getSharedPluginData(FILE_NAMESPACE, FILE_LINK_VERIFIED_KEY) === fileKey;
+}
+
+function markFileKeyVerified(fileKey: string): void {
+  sessionVerifiedFileKey = fileKey;
+  try {
+    figma.root.setSharedPluginData(FILE_NAMESPACE, FILE_LINK_VERIFIED_KEY, fileKey);
+  } catch {
+    // View-only: remembered for this session only.
+  }
 }
 
 /** Mirrors the file-key half of src/figma.ts's parseFigmaLink. */
@@ -178,8 +219,28 @@ function parseFileKeyFromLink(link: string): string | undefined {
 }
 
 async function resolveFileKey(): Promise<string | undefined> {
-  const link = await getStoredFileLink();
+  const { link } = getStoredFileLink();
   return link ? parseFileKeyFromLink(link) : undefined;
+}
+
+const PROJECT_BRIEF_NAME = "project brief";
+
+/**
+ * Reads the page's "Project Brief" (a section or frame whose name starts
+ * with that phrase) straight from the open file, instead of the backend
+ * fetching it back through Figma's REST API -- one fewer Figma read per
+ * review, and no dependence on a read token. Mirrors the lookup in
+ * src/figma.ts's fetchProjectBriefOnPage. Returns "" when there isn't one.
+ */
+function readProjectBriefOnCurrentPage(): string {
+  const brief = figma.currentPage.findOne(
+    (n) =>
+      (n.type === "SECTION" || n.type === "FRAME") && n.name.trim().toLowerCase().startsWith(PROJECT_BRIEF_NAME)
+  );
+  if (!brief) return "";
+  const parts: string[] = [];
+  collectDisplayText(brief, parts);
+  return parts.join("\n\n").trim();
 }
 
 type ReviewLanguage = "en" | "ja" | "zh-Hant" | "zh-Hans";
@@ -239,14 +300,16 @@ figma.on("selectionchange", notifyPlatformSuggestion);
 // Tell the UI right away whether an access code is already stored (so it
 // shows the right view without a visible flash of the wrong one), the
 // current comment-language preference so the segmented control reflects it,
-// and the last-pasted file link so that field starts prefilled.
-Promise.all([getStoredAccessCode(), getStoredLanguage(), getStoredFileLink()])
-  .then(([code, language, fileLink]) => {
+// and this file's saved link so that field starts prefilled.
+Promise.all([getStoredAccessCode(), getStoredLanguage()])
+  .then(([code, language]) => {
+    const { link, savedInFile } = getStoredFileLink();
     figma.ui.postMessage({
       type: "init",
       hasAccessCode: Boolean(code),
       language,
-      fileLink: fileLink ?? "",
+      fileLink: link ?? "",
+      fileLinkSaved: savedInFile,
       commenterName: getCommenterName() ?? "",
     });
   })
@@ -682,6 +745,8 @@ async function runFlowReview(): Promise<void> {
       headers: { "Content-Type": "application/json", "X-Access-Code": accessCode },
       body: JSON.stringify({
         fileKey,
+        fileKeyVerified: isFileKeyVerified(fileKey),
+        projectBrief: readProjectBriefOnCurrentPage(),
         pageNodeId: figma.currentPage.id,
         sectionNodeId: section.id,
         frames,
@@ -703,6 +768,7 @@ async function runFlowReview(): Promise<void> {
       throw new Error(`${response.status}: ${text}`);
     }
     result = (await response.json()) as FlowReviewResponse;
+    markFileKeyVerified(fileKey);
   } catch (err) {
     figma.ui.postMessage({
       type: "error",
@@ -811,6 +877,8 @@ async function runReview(platform: ReviewPlatform): Promise<void> {
       headers: { "Content-Type": "application/json", "X-Access-Code": accessCode },
       body: JSON.stringify({
         fileKey,
+        fileKeyVerified: isFileKeyVerified(fileKey),
+        projectBrief: readProjectBriefOnCurrentPage(),
         pageNodeId: figma.currentPage.id,
         nodeId: root.id,
         // Lets the backend confirm the pasted file link actually matches
@@ -837,6 +905,7 @@ async function runReview(platform: ReviewPlatform): Promise<void> {
       throw new Error(`${response.status}: ${text}`);
     }
     result = (await response.json()) as PluginReviewResponse;
+    markFileKeyVerified(fileKey);
   } catch (err) {
     figma.ui.postMessage({
       type: "error",
@@ -1008,7 +1077,15 @@ figma.ui.onmessage = (message: {
   } else if (message.type === "setLanguage" && VALID_LANGUAGES.includes(message.language as ReviewLanguage)) {
     figma.clientStorage.setAsync(LANGUAGE_STORAGE_KEY, message.language);
   } else if (message.type === "setFileLink" && typeof message.link === "string") {
-    figma.clientStorage.setAsync(FILE_LINK_STORAGE_KEY, message.link.trim());
+    const link = message.link.trim();
+    if (link && !parseFileKeyFromLink(link)) {
+      figma.ui.postMessage({
+        type: "error",
+        message: "That doesn't look like a Figma file link (it should contain /design/ or /file/).",
+      });
+    } else {
+      figma.ui.postMessage({ type: "fileLinkStatus", hasLink: Boolean(link), savedInFile: saveFileLink(link) });
+    }
   } else if (message.type === "reactToComment") {
     submitCommentReaction(message).catch(() => {});
   } else if (message.type === "submitFeedback") {

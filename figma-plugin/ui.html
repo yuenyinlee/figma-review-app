@@ -360,7 +360,7 @@
         Figma file link
       </div>
       <input id="file-link-input" type="text" placeholder="https://www.figma.com/design/..." />
-      <div class="row-hint">Update this if you switch to a different file</div>
+      <div id="file-link-hint" class="row-hint"></div>
     </div>
   </div>
 
@@ -490,6 +490,20 @@
   // The file this review's comments belong to -- needed on each reaction
   // sent back to the backend, since the plugin no longer has figma.fileKey.
   let currentReviewFileKey = "";
+
+  const fileLinkHint = document.getElementById("file-link-hint");
+
+  // The link is stored inside the Figma file itself, so it's shared with
+  // everyone who opens that file -- only view-only users can't save it.
+  function setFileLinkHint(hasLink, savedInFile) {
+    if (!hasLink) {
+      fileLinkHint.textContent = "Paste this file's link once -- it's saved in the file for the whole team";
+    } else if (savedInFile) {
+      fileLinkHint.textContent = "Saved in this file -- teammates don't need to paste it again";
+    } else {
+      fileLinkHint.textContent = "Remembered for this session only (saving it in the file needs edit access)";
+    }
+  }
 
   fileLinkInput.addEventListener("change", () => {
     parent.postMessage({ pluginMessage: { type: "setFileLink", link: fileLinkInput.value } }, "*");
@@ -752,12 +766,15 @@
     if (message.type === "init") {
       setActiveLanguageSegment(message.language || "en");
       fileLinkInput.value = message.fileLink || "";
+      setFileLinkHint(Boolean(message.fileLink), Boolean(message.fileLinkSaved));
       commenterName = message.commenterName || "";
       if (message.hasAccessCode) {
         showReviewView();
       } else {
         showAccessCodeView();
       }
+    } else if (message.type === "fileLinkStatus") {
+      setFileLinkHint(message.hasLink, message.savedInFile);
     } else if (message.type === "platformSuggestion") {
       setActivePlatformSegment(message.platform);
     } else if (message.type === "needsAccessCode") {
