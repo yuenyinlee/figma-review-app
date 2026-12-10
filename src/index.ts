@@ -24,7 +24,8 @@ import {
 import { getDesignSystemReference, warmDesignSystemReference } from "./designSystemReference";
 import { logReview, listReviews } from "./db";
 import { getGuidelines, fetchDriveFileText } from "./guidelines";
-import { appendFeedbackRow, appendCommentReactionRow, getRecentDownvotedComments, listCommentFeedback } from "./sheets";
+import { appendFeedbackRow } from "./sheets";
+import { appendCommentReactionRow, getRecentDownvotedComments, listCommentFeedback } from "./feedbackStore";
 import { extractCandidateGuidelines } from "./guidelineExtraction";
 import { planGuidelinePlacements } from "./guidelinePlacement";
 import { applyGuidelineUpdates } from "./driveWrite";
@@ -536,7 +537,6 @@ app.post("/comment-feedback", async (req: Request, res: Response) => {
     await appendCommentReactionRow({
       fileKey,
       nodeId,
-      figmaCommentId: typeof figmaCommentId === "string" ? figmaCommentId : undefined,
       category: typeof category === "string" ? category : undefined,
       elementDescription: typeof elementDescription === "string" ? elementDescription : undefined,
       comment,

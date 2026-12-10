@@ -20,5 +20,7 @@ services:
         sync: false
       - key: GITHUB_DESIGN_SYSTEM_TOKEN
         sync: false
+      - key: FEEDBACK_FIGMA_FILE_KEY
+        sync: false
       - key: FEEDBACK_SHEET_ID
         sync: false

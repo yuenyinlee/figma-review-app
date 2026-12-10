@@ -526,3 +526,42 @@ export async function postFigmaComment(
   const json = (await res.json()) as { id: string };
   return json.id;
 }
+
+/**
+ * Posts a plain (not pinned to any layer) comment on a file, as the comment
+ * account. Used to keep review feedback in a dedicated Figma file.
+ */
+export async function postFileComment(fileKey: string, message: string): Promise<string> {
+  const res = await fetchWithRetry(`${FIGMA_API_BASE}/files/${encodeURIComponent(fileKey)}/comments`, {
+    method: "POST",
+    headers: {
+      "X-Figma-Token": getFigmaCommentToken(),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ message, client_meta: { x: 0, y: 0 } }),
+    timeout: REQUEST_TIMEOUT_MS,
+  });
+  if (!res.ok) {
+    throw await figmaError("Figma post-comment request failed", res);
+  }
+  return ((await res.json()) as { id: string }).id;
+}
+
+export interface FileComment {
+  id: string;
+  message: string;
+  created_at: string;
+  parent_id?: string;
+}
+
+/** Lists every comment on a file (oldest first, as Figma returns them). */
+export async function listFileComments(fileKey: string): Promise<FileComment[]> {
+  const res = await fetchWithRetry(`${FIGMA_API_BASE}/files/${encodeURIComponent(fileKey)}/comments`, {
+    headers: { "X-Figma-Token": getFigmaCommentToken() },
+    timeout: REQUEST_TIMEOUT_MS,
+  });
+  if (!res.ok) {
+    throw await figmaError("Figma list-comments request failed", res);
+  }
+  return ((await res.json()) as { comments: FileComment[] }).comments ?? [];
+}
