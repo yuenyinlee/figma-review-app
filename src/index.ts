@@ -409,7 +409,12 @@ app.post("/plugin-review", async (req: Request, res: Response) => {
             nodes.flatMap((n: any) => (n.isComponentInstance && n.mainComponentName ? [n.mainComponentName] : []))
           ),
           resolveProjectBrief(providedProjectBrief, fileKey, pageNodeId),
-          getRecentDownvotedComments(),
+          // Past thumbs-down examples only sharpen the prompt; if the feedback
+          // sheet can't be read, review without them rather than failing.
+          getRecentDownvotedComments().catch((err) => {
+            console.log(`[plugin-review] couldn't read past feedback, continuing without it: ${err}`);
+            return [];
+          }),
         ]);
         console.log(
           (projectBrief
@@ -635,7 +640,12 @@ app.post("/flow-review", async (req: Request, res: Response) => {
         console.log(`[flow-review] fetching project brief and past feedback...`);
         const [projectBrief, disfavoredExamples] = await Promise.all([
           resolveProjectBrief(providedProjectBrief, fileKey, pageNodeId),
-          getRecentDownvotedComments(),
+          // Past thumbs-down examples only sharpen the prompt; if the feedback
+          // sheet can't be read, review without them rather than failing.
+          getRecentDownvotedComments().catch((err) => {
+            console.log(`[plugin-review] couldn't read past feedback, continuing without it: ${err}`);
+            return [];
+          }),
         ]);
         console.log(
           (projectBrief
